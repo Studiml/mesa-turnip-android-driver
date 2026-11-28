@@ -56,7 +56,6 @@ jobs:
             -Dvalgrind=disabled \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
-            -Dlibarchive=disabled \
             -Dxmlconfig=disabled \
             -Dperfetto=false \
             -Dbuild-tests=false \
