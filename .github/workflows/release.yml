@@ -1,8 +1,15 @@
 name: release
-on: workflow_dispatch
-
-env:
-  mesa-version: 26.3.1
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ver:
+        description: 'Versi Mesa (26.3.1 stabil, atau coba 26.3.3 / 26.3.4)'
+        required: true
+        default: '26.3.1'
+      tag_suffix:
+        description: 'Label Rilis (contoh: v4-pro)'
+        required: true
+        default: 'v4-pro'
 
 jobs:
   release:
@@ -20,10 +27,12 @@ jobs:
 
     - name: build
       run: |
+        VER="${{ github.event.inputs.mesa_ver }}"
+        SUFFIX="${{ github.event.inputs.tag_suffix }}"
         HOST_MESA="archive.mesa3d.org"
-        wget -q "https://${HOST_MESA}/mesa-${{ env.mesa-version }}.tar.xz"
-        tar -xf mesa-${{ env.mesa-version }}.tar.xz
-        cd mesa-${{ env.mesa-version }}
+        wget -q "https://${HOST_MESA}/mesa-${VER}.tar.xz"
+        tar -xf mesa-${VER}.tar.xz
+        cd mesa-${VER}
 
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
         sed -i "s|'-O3'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition'|g" android-aarch64
@@ -46,6 +55,7 @@ jobs:
             -Dvalgrind=disabled \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
+            -Dperfetto=false \
             -Dbuild-tests=false \
             -Db_lto=true \
             -Db_ndebug=true \
@@ -61,23 +71,23 @@ jobs:
         cat <<EOF > meta.json
         {
           "schemaVersion": 1,
-          "name": "[V3 ULTIMATE] SD888 Cortex-X1",
-          "description": "Cortex-X1 + GC-Sections + NDEBUG + LTO Build",
+          "name": "[V4 PRO] SD888 (${VER})",
+          "description": "Cortex-X1 + No-Perfetto + GC-Sections + LTO (${VER})",
           "author": "Studiml",
-          "packageVersion": 3,
+          "packageVersion": 4,
           "vendor": "Mesa",
-          "driverVersion": "v3-ULTIMATE-${{ env.mesa-version }}",
+          "driverVersion": "${SUFFIX}-${VER}",
           "minApi": 26,
           "libraryName": "libvulkan_freedreno.so"
         }
         EOF
 
-        zip -9 mesa-turnip-android-${{ env.mesa-version }}-v3-ultimate.zip libvulkan_freedreno.so meta.json
+        zip -9 mesa-turnip-android-${VER}-${SUFFIX}.zip libvulkan_freedreno.so meta.json
 
     - name: release
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ env.mesa-version }}-v3-ultimate
-        name: mesa turnip v3 ultimate driver ${{ env.mesa-version }}
-        files: mesa-${{ env.mesa-version }}/mesa-turnip-android-${{ env.mesa-version }}-v3-ultimate.zip
+        tag_name: ${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}
+        name: mesa turnip ${tag_suffix} driver ${{ github.event.inputs.mesa_ver }}
+        files: mesa-${{ github.event.inputs.mesa_ver }}/mesa-turnip-android-${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}.zip
