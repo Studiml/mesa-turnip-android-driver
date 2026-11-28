@@ -26,12 +26,12 @@ jobs:
         cd mesa-${{ env.mesa-version }}
 
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
-        sed -i "s|'-O3'|'-O3', '-march=armv8.4-a+dotprod'|g" android-aarch64
+        sed -i "s|'-O3'|'-O3', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fno-semantic-interposition'|g" android-aarch64
 
         patch -p1 -i ../mesa-implement-android_stub.patch
         patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-        meson setup build-android --cross-file ./android-aarch64 -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Db_lto=true -Dallow-broken-lto=true -Dstrip=true
+        meson setup build-android --cross-file ./android-aarch64 -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Db_lto=true -Db_ndebug=true -Dallow-broken-lto=true -Dstrip=true
 
         ninja -C build-android
 
@@ -40,10 +40,10 @@ jobs:
         cat <<EOF > meta.json
         {
           "schemaVersion": 1,
-          "name": "Turnip ${{ env.mesa-version }} Adreno 660 (11T Pro)",
-          "description": "Custom ARMv8.4-A+DotProd LTO Build with Android Vulkan Extensions Patch",
+          "name": "Turnip ${{ env.mesa-version }} Adreno 660 Turbo (11T Pro)",
+          "description": "High-Performance ARMv8.4-A+FP16+DotProd NDEBUG LTO Build",
           "author": "Studiml",
-          "packageVersion": 1,
+          "packageVersion": 2,
           "vendor": "Mesa",
           "driverVersion": "Vulkan 1.4 (${{ env.mesa-version }})",
           "minApi": 26,
@@ -51,12 +51,12 @@ jobs:
         }
         EOF
 
-        zip -9 mesa-turnip-android-${{ env.mesa-version }}.zip libvulkan_freedreno.so meta.json
+        zip -9 mesa-turnip-android-${{ env.mesa-version }}-turbo.zip libvulkan_freedreno.so meta.json
 
     - name: release
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ env.mesa-version }}
-        name: mesa turnip driver for android ${{ env.mesa-version }}
-        files: mesa-${{ env.mesa-version }}/mesa-turnip-android-${{ env.mesa-version }}.zip
+        tag_name: ${{ env.mesa-version }}-turbo
+        name: mesa turnip turbo driver for android ${{ env.mesa-version }}
+        files: mesa-${{ env.mesa-version }}/mesa-turnip-android-${{ env.mesa-version }}-turbo.zip
