@@ -20,32 +20,38 @@ jobs:
 
     - name: build
       run: |
-        wget -q https://archive.mesa3d.org/mesa-${{ env.mesa-version }}.tar.xz
+        HOST_MESA="archive.mesa3d.org"
+        wget -q "https://${HOST_MESA}/mesa-${{ env.mesa-version }}.tar.xz"
         tar -xf mesa-${{ env.mesa-version }}.tar.xz
         cd mesa-${{ env.mesa-version }}
 
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
+        sed -i "s|'-O3'|'-O3', '-march=armv8.4-a+dotprod'|g" android-aarch64
+
         patch -p1 -i ../mesa-implement-android_stub.patch
         patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
 
-        meson setup build-android --cross-file ./android-aarch64 \
-            -Dbuildtype=release \
-            -Dplatforms=android \
-            -Dplatform-sdk-version=26 \
-            -Dandroid-stub=true \
-            -Dvideo-codecs= \
-            -Dgallium-drivers= \
-            -Dglx=disabled \
-            -Degl=disabled \
-            -Dvulkan-drivers=freedreno \
-            -Dfreedreno-kmds=kgsl \
-            -Db_lto=true -Dallow-broken-lto=true -Dstrip=true
+        meson setup build-android --cross-file ./android-aarch64 -Dbuildtype=release -Dplatforms=android -Dplatform-sdk-version=26 -Dandroid-stub=true -Dvideo-codecs= -Dgallium-drivers= -Dglx=disabled -Degl=disabled -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Db_lto=true -Dallow-broken-lto=true -Dstrip=true
 
         ninja -C build-android
 
         mv build-android/src/freedreno/vulkan/libvulkan_freedreno.so libvulkan_freedreno.so
 
-        zip -9 mesa-turnip-android-${{ env.mesa-version }}.zip libvulkan_freedreno.so
+        cat <<EOF > meta.json
+        {
+          "schemaVersion": 1,
+          "name": "Turnip ${{ env.mesa-version }} Adreno 660 (11T Pro)",
+          "description": "Custom ARMv8.4-A+DotProd LTO Build with Android Vulkan Extensions Patch",
+          "author": "Studiml",
+          "packageVersion": 1,
+          "vendor": "Mesa",
+          "driverVersion": "Vulkan 1.4 (${{ env.mesa-version }})",
+          "minApi": 26,
+          "libraryName": "libvulkan_freedreno.so"
+        }
+        EOF
+
+        zip -9 mesa-turnip-android-${{ env.mesa-version }}.zip libvulkan_freedreno.so meta.json
 
     - name: release
       uses: softprops/action-gh-release@v3
