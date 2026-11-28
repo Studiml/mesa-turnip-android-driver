@@ -1,15 +1,8 @@
 name: release
-on:
-  workflow_dispatch:
-    inputs:
-      mesa_ver:
-        description: 'Versi Mesa (26.3.1 stabil, atau coba versi baru)'
-        required: true
-        default: '26.3.1'
-      tag_suffix:
-        description: 'Label Rilis (contoh: v5-apex)'
-        required: true
-        default: 'v5-apex'
+on: workflow_dispatch
+
+env:
+  mesa-version: 26.3.1
 
 jobs:
   release:
@@ -27,19 +20,35 @@ jobs:
 
     - name: build
       run: |
-        VER="${{ github.event.inputs.mesa_ver }}"
-        SUFFIX="${{ github.event.inputs.tag_suffix }}"
         HOST_MESA="archive.mesa3d.org"
-        wget -q "https://${HOST_MESA}/mesa-${VER}.tar.xz"
-        tar -xf mesa-${VER}.tar.xz
-        cd mesa-${VER}
+        wget -q "https://${HOST_MESA}/mesa-${{ env.mesa-version }}.tar.xz"
+        tar -xf mesa-${{ env.mesa-version }}.tar.xz
+        cd mesa-${{ env.mesa-version }}
 
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
         sed -i "s|'-O3'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition'|g" android-aarch64
-        sed -i "s|'-fno-exceptions'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-exceptions'|g" android-aarch64
 
         patch -p1 -i ../mesa-implement-android_stub.patch
         patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+
+        python3 - << 'EOF'
+        import pathlib
+
+        dev_file = pathlib.Path("src/freedreno/vulkan/tu_device.cc")
+        if dev_file.exists():
+            txt = dev_file.read_text()
+            txt = txt.replace("storageBuffer8BitAccess = false", "storageBuffer8BitAccess = true")
+            txt = txt.replace("uniformAndStorageBuffer8BitAccess = false", "uniformAndStorageBuffer8BitAccess = true")
+            dev_file.write_text(txt)
+            print("Patched tu_device.cc for 8-bit storage")
+
+        auto_file = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
+        if auto_file.exists():
+            atxt = auto_file.read_text()
+            atxt = atxt.replace("sysmem_cost *= 1", "sysmem_cost *= 2")
+            auto_file.write_text(atxt)
+            print("Patched tu_autotune.cc for Adreno 660 GMEM priority")
+        EOF
 
         meson setup build-android --cross-file ./android-aarch64 \
             -Dbuildtype=release \
@@ -56,8 +65,6 @@ jobs:
             -Dvalgrind=disabled \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
-            -Dxmlconfig=disabled \
-            -Dperfetto=false \
             -Dbuild-tests=false \
             -Db_lto=true \
             -Db_ndebug=true \
@@ -73,23 +80,23 @@ jobs:
         cat <<EOF > meta.json
         {
           "schemaVersion": 1,
-          "name": "[V5 APEX] SD888 Ultra-Lite",
-          "description": "Cortex-X1 C/C++ + No-LibArchive/XML + GC-Sections + LTO (${VER})",
+          "name": "[V5 A660-MOD] SD888 Cortex-X1",
+          "description": "V3 Base + 8BitStorage + GMEM Priority Patch (${{ env.mesa-version }})",
           "author": "Studiml",
           "packageVersion": 5,
           "vendor": "Mesa",
-          "driverVersion": "${SUFFIX}-${VER}",
+          "driverVersion": "v5-A660MOD-${{ env.mesa-version }}",
           "minApi": 26,
           "libraryName": "libvulkan_freedreno.so"
         }
         EOF
 
-        zip -9 mesa-turnip-android-${VER}-${SUFFIX}.zip libvulkan_freedreno.so meta.json
+        zip -9 mesa-turnip-android-${{ env.mesa-version }}-v5-a660mod.zip libvulkan_freedreno.so meta.json
 
     - name: release
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}
-        name: mesa turnip ${{ github.event.inputs.tag_suffix }} driver ${{ github.event.inputs.mesa_ver }}
-        files: mesa-${{ github.event.inputs.mesa_ver }}/mesa-turnip-android-${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}.zip
+        tag_name: ${{ env.mesa-version }}-v5-a660mod
+        name: mesa turnip v5 A660-MOD driver ${{ env.mesa-version }}
+        files: mesa-${{ env.mesa-version }}/mesa-turnip-android-${{ env.mesa-version }}-v5-a660mod.zip
