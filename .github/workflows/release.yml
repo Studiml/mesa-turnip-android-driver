@@ -3,13 +3,13 @@ on:
   workflow_dispatch:
     inputs:
       mesa_ver:
-        description: 'Versi Mesa (26.3.1 stabil, atau coba 26.3.3 / 26.3.4)'
+        description: 'Versi Mesa (26.3.1 stabil, atau coba versi baru)'
         required: true
         default: '26.3.1'
       tag_suffix:
-        description: 'Label Rilis (contoh: v4-pro)'
+        description: 'Label Rilis (contoh: v5-apex)'
         required: true
-        default: 'v4-pro'
+        default: 'v5-apex'
 
 jobs:
   release:
@@ -36,6 +36,7 @@ jobs:
 
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
         sed -i "s|'-O3'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition'|g" android-aarch64
+        sed -i "s|'-fno-exceptions'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-exceptions'|g" android-aarch64
 
         patch -p1 -i ../mesa-implement-android_stub.patch
         patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
@@ -55,6 +56,8 @@ jobs:
             -Dvalgrind=disabled \
             -Dlibunwind=disabled \
             -Dlmsensors=disabled \
+            -Dlibarchive=disabled \
+            -Dxmlconfig=disabled \
             -Dperfetto=false \
             -Dbuild-tests=false \
             -Db_lto=true \
@@ -71,10 +74,10 @@ jobs:
         cat <<EOF > meta.json
         {
           "schemaVersion": 1,
-          "name": "[V4 PRO] SD888 (${VER})",
-          "description": "Cortex-X1 + No-Perfetto + GC-Sections + LTO (${VER})",
+          "name": "[V5 APEX] SD888 Ultra-Lite",
+          "description": "Cortex-X1 C/C++ + No-LibArchive/XML + GC-Sections + LTO (${VER})",
           "author": "Studiml",
-          "packageVersion": 4,
+          "packageVersion": 5,
           "vendor": "Mesa",
           "driverVersion": "${SUFFIX}-${VER}",
           "minApi": 26,
@@ -89,5 +92,5 @@ jobs:
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
         tag_name: ${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}
-        name: mesa turnip ${tag_suffix} driver ${{ github.event.inputs.mesa_ver }}
+        name: mesa turnip ${{ github.event.inputs.tag_suffix }} driver ${{ github.event.inputs.mesa_ver }}
         files: mesa-${{ github.event.inputs.mesa_ver }}/mesa-turnip-android-${{ github.event.inputs.mesa_ver }}-${{ github.event.inputs.tag_suffix }}.zip
