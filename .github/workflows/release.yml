@@ -16,6 +16,16 @@ on:
         description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
         type: boolean
         default: false
+      autotune_default:
+        description: "Algoritma autotune bawaan driver (bandwidth = default Mesa)"
+        type: choice
+        default: bandwidth
+        options:
+          - bandwidth
+          - prefer_gmem
+          - prefer_sysmem
+          - profiled
+          - profiled_imm
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -28,6 +38,7 @@ env:
   MESA_VERSION: ${{ inputs.mesa_version }}
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
+  AUTOTUNE_DEFAULT: ${{ inputs.autotune_default }}
 
 jobs:
   release:
@@ -44,6 +55,7 @@ jobs:
         TAGS=""
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
+        if [ "$AUTOTUNE_DEFAULT" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_DEFAULT//_/-}"; fi
         if [ -z "$TAGS" ]; then TAGS="-plain"; fi
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
         echo "Varian: a660$TAGS"
@@ -91,6 +103,25 @@ jobs:
         grep -n -i -E "algo|prefer|sysmem|gmem" src/freedreno/vulkan/tu_autotune.cc | head -100 || true
         echo "--- opsi TU_DEBUG ---"
         grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
+
+    - name: autotune default
+      if: ${{ !inputs.inspect_only && inputs.autotune_default != 'bandwidth' }}
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
+        NAME=$(echo "$AUTOTUNE_DEFAULT" | tr 'a-z' 'A-Z')
+        python3 - "$NAME" <<'PY'
+        import pathlib, sys
+        name = sys.argv[1]
+        p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
+        t = p.read_text()
+        old = "DEFAULT = BANDWIDTH"
+        n = t.count(old)
+        if n != 1:
+            sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
+        p.write_text(t.replace(old, f"DEFAULT = {name}"))
+        print(f"OK: autotune default -> {name}")
+        PY
+        grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
     - name: build
       if: ${{ !inputs.inspect_only }}
@@ -156,4 +187,5 @@ jobs:
           Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
+          - autotune_default: ${{ inputs.autotune_default }}
         files: out/*.zip
