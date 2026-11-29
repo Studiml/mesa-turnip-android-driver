@@ -1,16 +1,60 @@
 name: release
-on: workflow_dispatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_version:
+        description: "Versi Mesa"
+        required: true
+        default: "26.3.1"
+        type: string
+      all_extensions:
+        description: "Patch: aktifkan semua ekstensi Vulkan"
+        type: boolean
+        default: true
+      patch_autotune:
+        description: "Tweak: prioritas GMEM (autotune)"
+        type: boolean
+        default: false
+      patch_8bit:
+        description: "Tweak: paksa 8-bit storage"
+        type: boolean
+        default: false
+      cpu_flags:
+        description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 env:
-  mesa-version: 26.3.1
+  MESA_VERSION: ${{ inputs.mesa_version }}
+  ALL_EXTENSIONS: ${{ inputs.all_extensions }}
+  PATCH_AUTOTUNE: ${{ inputs.patch_autotune }}
+  PATCH_8BIT: ${{ inputs.patch_8bit }}
+  CPU_FLAGS: ${{ inputs.cpu_flags }}
 
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
-    - name: ndk-fix-debug
-      run: sed -i -e '/^  -g$/d' $ANDROID_NDK_LATEST_HOME/build/cmake/android-legacy.toolchain.cmake
+
+    - name: variant
+      run: |
+        if ! [[ "$MESA_VERSION" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+          echo "Versi Mesa tidak valid: $MESA_VERSION"
+          exit 1
+        fi
+        TAGS=""
+        if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
+        if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
+        if [ "$PATCH_AUTOTUNE" = "true" ]; then TAGS="$TAGS-autotune"; fi
+        if [ "$PATCH_8BIT" = "true" ]; then TAGS="$TAGS-8bit"; fi
+        if [ -z "$TAGS" ]; then TAGS="-plain"; fi
+        echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
+        echo "Varian: a660$TAGS"
 
     - name: apt
       run: sudo apt-get install -y meson patchelf python3-pip flex bison python3-mako python-is-python3 glslang-tools
@@ -18,38 +62,64 @@ jobs:
     - name: pip
       run: pip3 install -U meson --user
 
-    - name: build
+    - name: download mesa
       run: |
-        HOST_MESA="archive.mesa3d.org"
-        wget -q "https://${HOST_MESA}/mesa-${{ env.mesa-version }}.tar.xz"
-        tar -xf mesa-${{ env.mesa-version }}.tar.xz
-        cd mesa-${{ env.mesa-version }}
+        wget -q "https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
+        tar -xf "mesa-${MESA_VERSION}.tar.xz"
 
+    - name: cross file
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
-        sed -i "s|'-O3'|'-O3', '-mcpu=cortex-x1', '-march=armv8.4-a+dotprod+fp16+rcpc', '-ffast-math', '-fvisibility=hidden', '-ffunction-sections', '-fdata-sections', '-fno-semantic-interposition'|g" android-aarch64
+        if [ "$CPU_FLAGS" = "true" ]; then
+          grep -q "'-O3'" android-aarch64 || { echo "'-O3' tidak ditemukan di android-aarch64"; exit 1; }
+          sed -i "s|'-O3'|'-O3', '-march=armv8.2-a+dotprod+fp16'|g" android-aarch64
+        fi
+        grep -n "O3\|march" android-aarch64 || true
 
+    - name: patches
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
         patch -p1 -i ../mesa-implement-android_stub.patch
-        patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+        if [ "$ALL_EXTENSIONS" = "true" ]; then
+          patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+        fi
 
-        python3 - << 'EOF'
-        import pathlib
+    - name: inspect source
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
+        echo "--- kode asli yang akan diubah (untuk verifikasi) ---"
+        grep -n -E "8BitAccess|sysmem_cost" src/freedreno/vulkan/*.cc || true
 
-        dev_file = pathlib.Path("src/freedreno/vulkan/tu_device.cc")
-        if dev_file.exists():
-            txt = dev_file.read_text()
-            txt = txt.replace("storageBuffer8BitAccess = false", "storageBuffer8BitAccess = true")
-            txt = txt.replace("uniformAndStorageBuffer8BitAccess = false", "uniformAndStorageBuffer8BitAccess = true")
-            dev_file.write_text(txt)
-            print("Patched tu_device.cc for 8-bit storage")
+    - name: tweaks
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
+        python3 - <<'PY'
+        import os, pathlib, sys
 
-        auto_file = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
-        if auto_file.exists():
-            atxt = auto_file.read_text()
-            atxt = atxt.replace("sysmem_cost *= 1", "sysmem_cost *= 2")
-            auto_file.write_text(atxt)
-            print("Patched tu_autotune.cc for Adreno 660 GMEM priority")
-        EOF
+        def patch(path, old, new):
+            p = pathlib.Path(path)
+            if not p.exists():
+                sys.exit(f"File tidak ada: {path}")
+            t = p.read_text()
+            n = t.count(old)
+            if n == 0:
+                sys.exit(f"TIDAK COCOK: {old!r} di {path}")
+            p.write_text(t.replace(old, new))
+            print(f"OK {n}x di {path}: {old!r} -> {new!r}")
 
+        if os.environ["PATCH_8BIT"] == "true":
+            d = "src/freedreno/vulkan/tu_device.cc"
+            patch(d, "storageBuffer8BitAccess = false", "storageBuffer8BitAccess = true")
+            patch(d, "uniformAndStorageBuffer8BitAccess = false", "uniformAndStorageBuffer8BitAccess = true")
+
+        if os.environ["PATCH_AUTOTUNE"] == "true":
+            patch("src/freedreno/vulkan/tu_autotune.cc", "sysmem_cost *= 1", "sysmem_cost *= 2")
+        PY
+
+    - name: build
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
         meson setup build-android --cross-file ./android-aarch64 \
             -Dbuildtype=release \
             -Dplatforms=android \
@@ -75,28 +145,39 @@ jobs:
 
         ninja -C build-android
 
-        mv build-android/src/freedreno/vulkan/libvulkan_freedreno.so libvulkan_freedreno.so
+    - name: package
+      working-directory: mesa-${{ inputs.mesa_version }}
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/out"
+        cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
 
-        cat <<EOF > meta.json
+        cat > meta.json <<EOF
         {
           "schemaVersion": 1,
-          "name": "[V5 A660-MOD] SD888 Cortex-X1",
-          "description": "V3 Base + 8BitStorage + GMEM Priority Patch (${{ env.mesa-version }})",
+          "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
+          "description": "Mesa ${MESA_VERSION} (${SUFFIX})",
           "author": "Studiml",
-          "packageVersion": 5,
+          "packageVersion": ${{ github.run_number }},
           "vendor": "Mesa",
-          "driverVersion": "v5-A660MOD-${{ env.mesa-version }}",
+          "driverVersion": "${MESA_VERSION}-${SUFFIX}",
           "minApi": 26,
           "libraryName": "libvulkan_freedreno.so"
         }
         EOF
 
-        zip -9 mesa-turnip-android-${{ env.mesa-version }}-v5-a660mod.zip libvulkan_freedreno.so meta.json
+        zip -9 "$GITHUB_WORKSPACE/out/mesa-turnip-android-${MESA_VERSION}-${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
     - name: release
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ env.mesa-version }}-v5-a660mod
-        name: mesa turnip v5 A660-MOD driver ${{ env.mesa-version }}
-        files: mesa-${{ env.mesa-version }}/mesa-turnip-android-${{ env.mesa-version }}-v5-a660mod.zip
+        tag_name: ${{ inputs.mesa_version }}-${{ env.SUFFIX }}
+        name: Turnip ${{ inputs.mesa_version }} ${{ env.SUFFIX }}
+        prerelease: true
+        body: |
+          Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
+          - all_extensions: ${{ inputs.all_extensions }}
+          - patch_autotune: ${{ inputs.patch_autotune }}
+          - patch_8bit: ${{ inputs.patch_8bit }}
+          - cpu_flags: ${{ inputs.cpu_flags }}
+        files: out/*.zip
