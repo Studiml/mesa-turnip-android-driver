@@ -72,10 +72,15 @@ jobs:
       run: |
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
         if [ "$CPU_FLAGS" = "true" ]; then
-          grep -q "'-O3'" android-aarch64 || { echo "'-O3' tidak ditemukan di android-aarch64"; exit 1; }
-          sed -i "s|'-O3'|'-O3', '-march=armv8.2-a+dotprod+fp16'|g" android-aarch64
+          if grep -q "built-in options" android-aarch64; then
+            echo "android-aarch64 sudah punya [built-in options]; sesuaikan langkah ini"
+            exit 1
+          fi
+          FLAGS="'-march=armv8.2-a+dotprod+fp16'"
+          printf '\n[built-in options]\nc_args = [%s]\ncpp_args = [%s]\n' "$FLAGS" "$FLAGS" >> android-aarch64
         fi
-        grep -n "O3\|march" android-aarch64 || true
+        echo "--- isi cross file ---"
+        cat android-aarch64
 
     - name: patches
       working-directory: mesa-${{ inputs.mesa_version }}
