@@ -12,16 +12,12 @@ on:
         description: "Patch: aktifkan semua ekstensi Vulkan"
         type: boolean
         default: true
-      patch_autotune:
-        description: "Tweak: prioritas GMEM (autotune)"
-        type: boolean
-        default: false
-      patch_8bit:
-        description: "Tweak: paksa 8-bit storage"
-        type: boolean
-        default: false
       cpu_flags:
         description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
+        type: boolean
+        default: false
+      inspect_only:
+        description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
         default: false
 
@@ -31,8 +27,6 @@ permissions:
 env:
   MESA_VERSION: ${{ inputs.mesa_version }}
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
-  PATCH_AUTOTUNE: ${{ inputs.patch_autotune }}
-  PATCH_8BIT: ${{ inputs.patch_8bit }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
 
 jobs:
@@ -50,8 +44,6 @@ jobs:
         TAGS=""
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
-        if [ "$PATCH_AUTOTUNE" = "true" ]; then TAGS="$TAGS-autotune"; fi
-        if [ "$PATCH_8BIT" = "true" ]; then TAGS="$TAGS-8bit"; fi
         if [ -z "$TAGS" ]; then TAGS="-plain"; fi
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
         echo "Varian: a660$TAGS"
@@ -93,40 +85,15 @@ jobs:
     - name: inspect source
       working-directory: mesa-${{ inputs.mesa_version }}
       run: |
-        echo "--- file autotune ---"
-        ls src/freedreno/vulkan | grep -i autotune || true
-        echo "--- 8-bit storage ---"
-        grep -rn -E "8BitAccess|storage_8bit" src/freedreno | head -40 || true
-        echo "--- sysmem_cost ---"
-        grep -rn "sysmem_cost" src/freedreno | head -40 || true
-
-    - name: tweaks
-      working-directory: mesa-${{ inputs.mesa_version }}
-      run: |
-        python3 - <<'PY'
-        import os, pathlib, sys
-
-        def patch(path, old, new):
-            p = pathlib.Path(path)
-            if not p.exists():
-                sys.exit(f"File tidak ada: {path}")
-            t = p.read_text()
-            n = t.count(old)
-            if n == 0:
-                sys.exit(f"TIDAK COCOK: {old!r} di {path}")
-            p.write_text(t.replace(old, new))
-            print(f"OK {n}x di {path}: {old!r} -> {new!r}")
-
-        if os.environ["PATCH_8BIT"] == "true":
-            d = "src/freedreno/vulkan/tu_device.cc"
-            patch(d, "storageBuffer8BitAccess = false", "storageBuffer8BitAccess = true")
-            patch(d, "uniformAndStorageBuffer8BitAccess = false", "uniformAndStorageBuffer8BitAccess = true")
-
-        if os.environ["PATCH_AUTOTUNE"] == "true":
-            patch("src/freedreno/vulkan/tu_autotune.cc", "sysmem_cost *= 1", "sysmem_cost *= 2")
-        PY
+        echo "--- autotune: env / opsi runtime ---"
+        grep -rn -i -E "getenv|debug_get|TU_AUTOTUNE" src/freedreno/vulkan/tu_autotune.* | head -60 || true
+        echo "--- autotune: algoritma / preferensi ---"
+        grep -n -i -E "algo|prefer|sysmem|gmem" src/freedreno/vulkan/tu_autotune.cc | head -100 || true
+        echo "--- opsi TU_DEBUG ---"
+        grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
 
     - name: build
+      if: ${{ !inputs.inspect_only }}
       working-directory: mesa-${{ inputs.mesa_version }}
       run: |
         meson setup build-android --cross-file ./android-aarch64 \
@@ -155,6 +122,7 @@ jobs:
         ninja -C build-android
 
     - name: package
+      if: ${{ !inputs.inspect_only }}
       working-directory: mesa-${{ inputs.mesa_version }}
       run: |
         mkdir -p "$GITHUB_WORKSPACE/out"
@@ -177,6 +145,7 @@ jobs:
         zip -9 "$GITHUB_WORKSPACE/out/mesa-turnip-android-${MESA_VERSION}-${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
     - name: release
+      if: ${{ !inputs.inspect_only }}
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
@@ -186,7 +155,5 @@ jobs:
         body: |
           Mesa ${{ inputs.mesa_version }}, varian ${{ env.SUFFIX }}
           - all_extensions: ${{ inputs.all_extensions }}
-          - patch_autotune: ${{ inputs.patch_autotune }}
-          - patch_8bit: ${{ inputs.patch_8bit }}
           - cpu_flags: ${{ inputs.cpu_flags }}
         files: out/*.zip
