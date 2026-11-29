@@ -93,8 +93,12 @@ jobs:
     - name: inspect source
       working-directory: mesa-${{ inputs.mesa_version }}
       run: |
-        echo "--- kode asli yang akan diubah (untuk verifikasi) ---"
-        grep -n -E "8BitAccess|sysmem_cost" src/freedreno/vulkan/*.cc || true
+        echo "--- file autotune ---"
+        ls src/freedreno/vulkan | grep -i autotune || true
+        echo "--- 8-bit storage ---"
+        grep -rn -E "8BitAccess|storage_8bit" src/freedreno | head -40 || true
+        echo "--- sysmem_cost ---"
+        grep -rn "sysmem_cost" src/freedreno | head -40 || true
 
     - name: tweaks
       working-directory: mesa-${{ inputs.mesa_version }}
