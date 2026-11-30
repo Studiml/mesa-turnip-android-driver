@@ -1,14 +1,51 @@
 name: edge
-on: workflow_dispatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Branch/tag Mesa (main = 27.0.0-devel terbaru)"
+        required: true
+        default: "main"
+        type: string
+      all_extensions:
+        description: "Patch: aktifkan semua ekstensi Vulkan"
+        type: boolean
+        default: true
+      cpu_flags:
+        description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
+        type: boolean
+        default: false
+      autotune_default:
+        description: "Algoritma autotune bawaan driver (bandwidth = default Mesa)"
+        type: choice
+        default: bandwidth
+        options:
+          - bandwidth
+          - prefer_gmem
+          - prefer_sysmem
+          - profiled
+          - profiled_imm
+      inspect_only:
+        description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
 
 env:
-  mesa-version: edge
+  MESA_REF: ${{ inputs.mesa_ref }}
+  ALL_EXTENSIONS: ${{ inputs.all_extensions }}
+  CPU_FLAGS: ${{ inputs.cpu_flags }}
+  AUTOTUNE_DEFAULT: ${{ inputs.autotune_default }}
 
 jobs:
   edge:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
+
     - name: ndk-fix-debug
       run: sed -i -e '/^  -g$/d' $ANDROID_NDK_LATEST_HOME/build/cmake/android-legacy.toolchain.cmake
 
@@ -18,15 +55,85 @@ jobs:
     - name: pip
       run: pip3 install -U meson --user
 
-    - name: build
+    - name: clone mesa
       run: |
-        git clone https://gitlab.freedesktop.org/mesa/mesa.git --depth 1 --recursive
+        if ! [[ "$MESA_REF" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+          echo "Ref Mesa tidak valid: $MESA_REF"
+          exit 1
+        fi
+        git clone https://gitlab.freedesktop.org/mesa/mesa.git --depth 1 --branch "$MESA_REF" --recursive
         cd mesa
+        SHA=$(git rev-parse --short=7 HEAD)
+        BASEVER=$(cat VERSION)
+        DATE=$(date -u +%Y%m%d)
 
+        TAGS=""
+        if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
+        if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
+        if [ "$AUTOTUNE_DEFAULT" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_DEFAULT//_/-}"; fi
+        if [ -z "$TAGS" ]; then TAGS="-plain"; fi
+
+        echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
+        echo "MESA_VERSION=${BASEVER}-${DATE}-${SHA}" >> "$GITHUB_ENV"
+        echo "RELEASE_TAG=edge-${DATE}-${SHA}-a660$TAGS" >> "$GITHUB_ENV"
+        echo "Mesa $BASEVER @ $SHA ($MESA_REF), varian a660$TAGS"
+
+    - name: cross file
+      working-directory: mesa
+      run: |
         sed -e "s|NDKDIR|$ANDROID_NDK_LATEST_HOME|g" < ../android-aarch64 > android-aarch64
-        patch -p1 -i ../mesa-implement-android_stub.patch
-        patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+        if [ "$CPU_FLAGS" = "true" ]; then
+          if grep -q "built-in options" android-aarch64; then
+            echo "android-aarch64 sudah punya [built-in options]; sesuaikan langkah ini"
+            exit 1
+          fi
+          FLAGS="'-march=armv8.2-a+dotprod+fp16'"
+          printf '\n[built-in options]\nc_args = [%s]\ncpp_args = [%s]\n' "$FLAGS" "$FLAGS" >> android-aarch64
+        fi
+        echo "--- isi cross file ---"
+        cat android-aarch64
 
+    - name: patches
+      working-directory: mesa
+      run: |
+        patch -p1 -i ../mesa-implement-android_stub.patch
+        if [ "$ALL_EXTENSIONS" = "true" ]; then
+          patch -p1 -i ../mesa-android-include-all-vulkan-extension.patch
+        fi
+
+    - name: inspect source
+      working-directory: mesa
+      run: |
+        echo "--- autotune: env / opsi runtime ---"
+        grep -rn -i -E "getenv|debug_get|TU_AUTOTUNE" src/freedreno/vulkan/tu_autotune.* | head -60 || true
+        echo "--- autotune: algoritma / preferensi ---"
+        grep -n -i -E "algo|prefer|sysmem|gmem" src/freedreno/vulkan/tu_autotune.cc | head -100 || true
+        echo "--- opsi TU_DEBUG ---"
+        grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
+
+    - name: autotune default
+      if: ${{ !inputs.inspect_only && inputs.autotune_default != 'bandwidth' }}
+      working-directory: mesa
+      run: |
+        NAME=$(echo "$AUTOTUNE_DEFAULT" | tr 'a-z' 'A-Z')
+        python3 - "$NAME" <<'PY'
+        import pathlib, sys
+        name = sys.argv[1]
+        p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
+        t = p.read_text()
+        old = "DEFAULT = BANDWIDTH"
+        n = t.count(old)
+        if n != 1:
+            sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
+        p.write_text(t.replace(old, f"DEFAULT = {name}"))
+        print(f"OK: autotune default -> {name}")
+        PY
+        grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
+
+    - name: build
+      if: ${{ !inputs.inspect_only }}
+      working-directory: mesa
+      run: |
         meson setup build-android --cross-file ./android-aarch64 \
             -Dbuildtype=release \
             -Dplatforms=android \
@@ -38,18 +145,54 @@ jobs:
             -Degl=disabled \
             -Dvulkan-drivers=freedreno \
             -Dfreedreno-kmds=kgsl \
-            -Db_lto=true -Dallow-broken-lto=true -Dstrip=true
+            -Dllvm=disabled \
+            -Dvalgrind=disabled \
+            -Dlibunwind=disabled \
+            -Dlmsensors=disabled \
+            -Dbuild-tests=false \
+            -Db_lto=true \
+            -Db_ndebug=true \
+            -Dallow-broken-lto=true \
+            -Dc_link_args="-Wl,--gc-sections" \
+            -Dcpp_link_args="-Wl,--gc-sections" \
+            -Dstrip=true
 
         ninja -C build-android
 
-        mv build-android/src/freedreno/vulkan/libvulkan_freedreno.so libvulkan_freedreno.so
+    - name: package
+      if: ${{ !inputs.inspect_only }}
+      working-directory: mesa
+      run: |
+        mkdir -p "$GITHUB_WORKSPACE/out"
+        cp build-android/src/freedreno/vulkan/libvulkan_freedreno.so .
 
-        zip -9 mesa-turnip-android-${{ env.mesa-version }}.zip libvulkan_freedreno.so
+        cat > meta.json <<EOF
+        {
+          "schemaVersion": 1,
+          "name": "[${SUFFIX}] Turnip ${MESA_VERSION}",
+          "description": "Mesa ${MESA_VERSION} (${SUFFIX})",
+          "author": "Studiml",
+          "packageVersion": ${{ github.run_number }},
+          "vendor": "Mesa",
+          "driverVersion": "${MESA_VERSION}-${SUFFIX}",
+          "minApi": 26,
+          "libraryName": "libvulkan_freedreno.so"
+        }
+        EOF
+
+        zip -9 "$GITHUB_WORKSPACE/out/mesa-turnip-android-${MESA_VERSION}-${SUFFIX}.zip" libvulkan_freedreno.so meta.json
 
     - name: release
+      if: ${{ !inputs.inspect_only }}
       uses: softprops/action-gh-release@v3
       with:
         token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ env.mesa-version }}
-        name: mesa turnip driver for android ${{ env.mesa-version }}
-        files: mesa/mesa-turnip-android-${{ env.mesa-version }}.zip
+        tag_name: ${{ env.RELEASE_TAG }}
+        name: Turnip ${{ env.MESA_VERSION }} ${{ env.SUFFIX }}
+        prerelease: true
+        body: |
+          Mesa ${{ env.MESA_VERSION }} (ref: ${{ inputs.mesa_ref }}), varian ${{ env.SUFFIX }}
+          - all_extensions: ${{ inputs.all_extensions }}
+          - cpu_flags: ${{ inputs.cpu_flags }}
+          - autotune_default: ${{ inputs.autotune_default }}
+        files: out/*.zip
