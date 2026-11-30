@@ -26,10 +26,10 @@ on:
           - prefer_sysmem
           - profiled
           - profiled_imm
-      big_gmem:
-        description: "Flag autotune BIG_GMEM (render pass >= 10 draw selalu GMEM)"
-        type: boolean
-        default: false
+      autotune_flags:
+        description: "Flag autotune dipisah koma: big_gmem,tune_small,preempt_optimize (kosong = tidak ada)"
+        type: string
+        default: ""
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -43,7 +43,7 @@ env:
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   AUTOTUNE_DEFAULT: ${{ inputs.autotune_default }}
-  BIG_GMEM: ${{ inputs.big_gmem }}
+  AUTOTUNE_FLAGS: ${{ inputs.autotune_flags }}
 
 jobs:
   edge:
@@ -66,6 +66,18 @@ jobs:
           echo "Ref Mesa tidak valid: $MESA_REF"
           exit 1
         fi
+        FLAGS=$(echo "$AUTOTUNE_FLAGS" | tr -d ' ')
+        if [ -n "$FLAGS" ]; then
+          IFS=',' read -ra ARR <<< "$FLAGS"
+          for f in "${ARR[@]}"; do
+            case "$f" in
+              big_gmem|tune_small|preempt_optimize) ;;
+              *) echo "Flag autotune tidak dikenal: '$f'"; exit 1 ;;
+            esac
+          done
+        fi
+        echo "FLAGS_CLEAN=$FLAGS" >> "$GITHUB_ENV"
+
         git clone https://gitlab.freedesktop.org/mesa/mesa.git --depth 1 --branch "$MESA_REF" --recursive
         cd mesa
         SHA=$(git rev-parse --short=7 HEAD)
@@ -76,7 +88,7 @@ jobs:
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
         if [ "$AUTOTUNE_DEFAULT" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_DEFAULT//_/-}"; fi
-        if [ "$BIG_GMEM" = "true" ]; then TAGS="$TAGS-biggmem"; fi
+        if [ -n "$FLAGS" ]; then TAGS="$TAGS-flags-${FLAGS//[,_]/-}"; fi
         if [ -z "$TAGS" ]; then TAGS="-plain"; fi
 
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
@@ -138,24 +150,29 @@ jobs:
         PY
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
-    - name: big_gmem flag
-      if: ${{ !inputs.inspect_only && inputs.big_gmem }}
+    - name: autotune flags
+      if: ${{ !inputs.inspect_only && inputs.autotune_flags != '' }}
       working-directory: mesa
       run: |
         python3 - <<'PY'
-        import pathlib, sys
+        import os, pathlib, sys
+        names = {"big_gmem": "BIG_GMEM", "tune_small": "TUNE_SMALL", "preempt_optimize": "PREEMPT_OPTIMIZE"}
+        flags = [names[f] for f in os.environ["FLAGS_CLEAN"].split(",") if f]
+        if not flags:
+            sys.exit("Tidak ada flag yang valid")
         p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
         t = p.read_text()
         old = "at_config = config_t(algo, static_cast<uint8_t>(mod_flags));"
         n = t.count(old)
         if n != 1:
             sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
-        new = ("at_config = config_t(algo, static_cast<uint8_t>("
-               "mod_flags | static_cast<uint32_t>(mod_flag::BIG_GMEM)));")
+        expr = " | ".join(f"static_cast<uint32_t>(mod_flag::{f})" for f in flags)
+        # Flag yang tidak didukung perangkat tetap disaring lewat supported_mod_flags.
+        new = f"at_config = config_t(algo, static_cast<uint8_t>((mod_flags | {expr}) & supported_mod_flags));"
         p.write_text(t.replace(old, new))
-        print("OK: BIG_GMEM diaktifkan sebagai default")
+        print("OK: flag autotune default ->", ", ".join(flags))
         PY
-        grep -n -B3 -A3 "mod_flag::BIG_GMEM)));" src/freedreno/vulkan/tu_autotune.cc
+        grep -n -B2 -A2 "supported_mod_flags));" src/freedreno/vulkan/tu_autotune.cc
 
     - name: build
       if: ${{ !inputs.inspect_only }}
@@ -222,5 +239,5 @@ jobs:
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
           - autotune_default: ${{ inputs.autotune_default }}
-          - big_gmem: ${{ inputs.big_gmem }}
+          - autotune_flags: ${{ inputs.autotune_flags }}
         files: out/*.zip
