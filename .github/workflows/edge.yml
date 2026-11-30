@@ -16,24 +16,13 @@ on:
         description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
         type: boolean
         default: false
-      autotune_default:
+      autotune_algo:
         description: "Algoritma autotune bawaan driver (bandwidth = default Mesa)"
         type: choice
         default: bandwidth
         options:
           - bandwidth
           - prefer_gmem
-          - prefer_sysmem
-          - profiled
-          - profiled_imm
-      flag_big_gmem:
-        description: "Flag autotune: big_gmem (render pass >= 10 draw pakai GMEM)"
-        type: boolean
-        default: false
-      flag_tune_small:
-        description: "Flag autotune: tune_small (eksperimen)"
-        type: boolean
-        default: false
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -46,9 +35,10 @@ env:
   MESA_REF: ${{ inputs.mesa_ref }}
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
-  AUTOTUNE_DEFAULT: ${{ inputs.autotune_default }}
-  FLAG_BIG_GMEM: ${{ inputs.flag_big_gmem }}
-  FLAG_TUNE_SMALL: ${{ inputs.flag_tune_small }}
+  AUTOTUNE_ALGO: ${{ inputs.autotune_algo }}
+  # Flag autotune yang selalu ditanam sebagai default driver.
+  # Flag yang tidak didukung perangkat dibuang otomatis (lihat langkah "autotune flags").
+  AUTOTUNE_FLAGS: big_gmem,tune_small,preempt_optimize
 
 jobs:
   edge:
@@ -71,10 +61,6 @@ jobs:
           echo "Ref Mesa tidak valid: $MESA_REF"
           exit 1
         fi
-        FLAGS=""
-        if [ "$FLAG_BIG_GMEM" = "true" ]; then FLAGS="big_gmem"; fi
-        if [ "$FLAG_TUNE_SMALL" = "true" ]; then FLAGS="${FLAGS:+$FLAGS,}tune_small"; fi
-        echo "FLAGS_CLEAN=$FLAGS" >> "$GITHUB_ENV"
 
         git clone https://gitlab.freedesktop.org/mesa/mesa.git --depth 1 --branch "$MESA_REF" --recursive
         cd mesa
@@ -85,9 +71,8 @@ jobs:
         TAGS=""
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
-        if [ "$AUTOTUNE_DEFAULT" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_DEFAULT//_/-}"; fi
-        if [ -n "$FLAGS" ]; then TAGS="$TAGS-flags-${FLAGS//[,_]/-}"; fi
-        if [ -z "$TAGS" ]; then TAGS="-plain"; fi
+        TAGS="$TAGS-atall"
+        if [ "$AUTOTUNE_ALGO" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_ALGO//_/-}"; fi
 
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
         echo "MESA_VERSION=${BASEVER}-${DATE}-${SHA}" >> "$GITHUB_ENV"
@@ -122,22 +107,18 @@ jobs:
       run: |
         echo "--- autotune: env / opsi runtime ---"
         grep -rn -i -E "getenv|debug_get|TU_AUTOTUNE" src/freedreno/vulkan/tu_autotune.* | head -60 || true
-        echo "--- autotune: algoritma / preferensi ---"
-        grep -n -i -E "algo|prefer|sysmem|gmem" src/freedreno/vulkan/tu_autotune.cc | head -100 || true
         echo "--- autotune: get_env_config (konfigurasi & flag) ---"
         sed -n '270,335p' src/freedreno/vulkan/tu_autotune.cc || true
         echo "--- autotune: get_supported_mod_flags ---"
         sed -n '336,350p' src/freedreno/vulkan/tu_autotune.cc || true
-        echo "--- autotune: pemakaian PREEMPT_OPTIMIZE ---"
-        grep -rn "PREEMPT_OPTIMIZE" src/freedreno/vulkan | head -20 || true
         echo "--- opsi TU_DEBUG ---"
         grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
 
-    - name: autotune default
-      if: ${{ !inputs.inspect_only && inputs.autotune_default != 'bandwidth' }}
+    - name: autotune algo
+      if: ${{ !inputs.inspect_only && inputs.autotune_algo != 'bandwidth' }}
       working-directory: mesa
       run: |
-        NAME=$(echo "$AUTOTUNE_DEFAULT" | tr 'a-z' 'A-Z')
+        NAME=$(echo "$AUTOTUNE_ALGO" | tr 'a-z' 'A-Z')
         python3 - "$NAME" <<'PY'
         import pathlib, sys
         name = sys.argv[1]
@@ -153,13 +134,13 @@ jobs:
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
     - name: autotune flags
-      if: ${{ !inputs.inspect_only && (inputs.flag_big_gmem || inputs.flag_tune_small) }}
+      if: ${{ !inputs.inspect_only }}
       working-directory: mesa
       run: |
         python3 - <<'PY'
         import os, pathlib, sys
         names = {"big_gmem": "BIG_GMEM", "tune_small": "TUNE_SMALL", "preempt_optimize": "PREEMPT_OPTIMIZE"}
-        flags = [names[f] for f in os.environ["FLAGS_CLEAN"].split(",") if f]
+        flags = [names[f] for f in os.environ["AUTOTUNE_FLAGS"].split(",") if f]
         if not flags:
             sys.exit("Tidak ada flag yang valid")
         p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
@@ -240,7 +221,6 @@ jobs:
           Mesa ${{ env.MESA_VERSION }} (ref: ${{ inputs.mesa_ref }}), varian ${{ env.SUFFIX }}
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
-          - autotune_default: ${{ inputs.autotune_default }}
-          - flag_big_gmem: ${{ inputs.flag_big_gmem }}
-          - flag_tune_small: ${{ inputs.flag_tune_small }}
+          - autotune_algo: ${{ inputs.autotune_algo }}
+          - autotune flags: big_gmem, tune_small, preempt_optimize (yang didukung perangkat)
         files: out/*.zip
