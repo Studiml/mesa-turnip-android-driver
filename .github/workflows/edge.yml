@@ -126,6 +126,10 @@ jobs:
         grep -n -i -E "algo|prefer|sysmem|gmem" src/freedreno/vulkan/tu_autotune.cc | head -100 || true
         echo "--- autotune: get_env_config (konfigurasi & flag) ---"
         sed -n '270,335p' src/freedreno/vulkan/tu_autotune.cc || true
+        echo "--- autotune: get_supported_mod_flags ---"
+        sed -n '336,350p' src/freedreno/vulkan/tu_autotune.cc || true
+        echo "--- autotune: pemakaian PREEMPT_OPTIMIZE ---"
+        grep -rn "PREEMPT_OPTIMIZE" src/freedreno/vulkan | head -20 || true
         echo "--- opsi TU_DEBUG ---"
         grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
 
