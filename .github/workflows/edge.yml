@@ -26,10 +26,14 @@ on:
           - prefer_sysmem
           - profiled
           - profiled_imm
-      autotune_flags:
-        description: "Flag autotune dipisah koma: big_gmem,tune_small,preempt_optimize (kosong = tidak ada)"
-        type: string
-        default: ""
+      flag_big_gmem:
+        description: "Flag autotune: big_gmem (render pass >= 10 draw pakai GMEM)"
+        type: boolean
+        default: false
+      flag_tune_small:
+        description: "Flag autotune: tune_small (eksperimen)"
+        type: boolean
+        default: false
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -43,7 +47,8 @@ env:
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   AUTOTUNE_DEFAULT: ${{ inputs.autotune_default }}
-  AUTOTUNE_FLAGS: ${{ inputs.autotune_flags }}
+  FLAG_BIG_GMEM: ${{ inputs.flag_big_gmem }}
+  FLAG_TUNE_SMALL: ${{ inputs.flag_tune_small }}
 
 jobs:
   edge:
@@ -66,16 +71,9 @@ jobs:
           echo "Ref Mesa tidak valid: $MESA_REF"
           exit 1
         fi
-        FLAGS=$(echo "$AUTOTUNE_FLAGS" | tr -d ' ')
-        if [ -n "$FLAGS" ]; then
-          IFS=',' read -ra ARR <<< "$FLAGS"
-          for f in "${ARR[@]}"; do
-            case "$f" in
-              big_gmem|tune_small|preempt_optimize) ;;
-              *) echo "Flag autotune tidak dikenal: '$f'"; exit 1 ;;
-            esac
-          done
-        fi
+        FLAGS=""
+        if [ "$FLAG_BIG_GMEM" = "true" ]; then FLAGS="big_gmem"; fi
+        if [ "$FLAG_TUNE_SMALL" = "true" ]; then FLAGS="${FLAGS:+$FLAGS,}tune_small"; fi
         echo "FLAGS_CLEAN=$FLAGS" >> "$GITHUB_ENV"
 
         git clone https://gitlab.freedesktop.org/mesa/mesa.git --depth 1 --branch "$MESA_REF" --recursive
@@ -151,7 +149,7 @@ jobs:
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
     - name: autotune flags
-      if: ${{ !inputs.inspect_only && inputs.autotune_flags != '' }}
+      if: ${{ !inputs.inspect_only && (inputs.flag_big_gmem || inputs.flag_tune_small) }}
       working-directory: mesa
       run: |
         python3 - <<'PY'
@@ -239,5 +237,6 @@ jobs:
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
           - autotune_default: ${{ inputs.autotune_default }}
-          - autotune_flags: ${{ inputs.autotune_flags }}
+          - flag_big_gmem: ${{ inputs.flag_big_gmem }}
+          - flag_tune_small: ${{ inputs.flag_tune_small }}
         files: out/*.zip
