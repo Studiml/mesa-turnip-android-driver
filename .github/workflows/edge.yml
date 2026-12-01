@@ -16,17 +16,15 @@ on:
         description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
         type: boolean
         default: false
-      bake_autotune_flags:
-        description: "Tanam flag autotune big_gmem, tune_small, preempt_optimize (mati = polos)"
-        type: boolean
-        default: false
       autotune_algo:
-        description: "Algoritma autotune bawaan driver (bandwidth = default Mesa)"
+        description: "Algoritma autotune bawaan (bandwidth = default Mesa; prefer_gmem sudah terbukti merusak render)"
         type: choice
         default: bandwidth
         options:
           - bandwidth
-          - prefer_gmem
+          - profiled
+          - profiled_imm
+          - prefer_sysmem
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -40,10 +38,6 @@ env:
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   AUTOTUNE_ALGO: ${{ inputs.autotune_algo }}
-  BAKE_FLAGS: ${{ inputs.bake_autotune_flags }}
-  # Flag autotune yang selalu ditanam sebagai default driver.
-  # Flag yang tidak didukung perangkat dibuang otomatis (lihat langkah "autotune flags").
-  AUTOTUNE_FLAGS: big_gmem,tune_small,preempt_optimize
 
 jobs:
   edge:
@@ -76,7 +70,6 @@ jobs:
         TAGS=""
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
-        if [ "$BAKE_FLAGS" = "true" ]; then TAGS="$TAGS-atall"; fi
         if [ "$AUTOTUNE_ALGO" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_ALGO//_/-}"; fi
         if [ -z "$TAGS" ]; then TAGS="-plain"; fi
 
@@ -117,8 +110,10 @@ jobs:
         sed -n '270,335p' src/freedreno/vulkan/tu_autotune.cc || true
         echo "--- autotune: get_supported_mod_flags ---"
         sed -n '336,350p' src/freedreno/vulkan/tu_autotune.cc || true
-        echo "--- opsi TU_DEBUG ---"
-        grep -rn -E "\"(gmem|sysmem|forcebin|nobin|noubwc)\"" src/freedreno/vulkan | head -20 || true
+        echo "--- opsi TU_DEBUG (tabel lengkap) ---"
+        sed -n '15,75p' src/freedreno/vulkan/tu_util.cc || true
+        echo "--- opsi drirc Turnip ---"
+        grep -rn -i -E "tu_[a-z_]+" src/util/driconf.h | grep -i -E "DRI_CONF_TU" | head -30 || true
 
     - name: autotune algo
       if: ${{ !inputs.inspect_only && inputs.autotune_algo != 'bandwidth' }}
@@ -138,30 +133,6 @@ jobs:
         print(f"OK: autotune default -> {name}")
         PY
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
-
-    - name: autotune flags
-      if: ${{ !inputs.inspect_only && inputs.bake_autotune_flags }}
-      working-directory: mesa
-      run: |
-        python3 - <<'PY'
-        import os, pathlib, sys
-        names = {"big_gmem": "BIG_GMEM", "tune_small": "TUNE_SMALL", "preempt_optimize": "PREEMPT_OPTIMIZE"}
-        flags = [names[f] for f in os.environ["AUTOTUNE_FLAGS"].split(",") if f]
-        if not flags:
-            sys.exit("Tidak ada flag yang valid")
-        p = pathlib.Path("src/freedreno/vulkan/tu_autotune.cc")
-        t = p.read_text()
-        old = "at_config = config_t(algo, static_cast<uint8_t>(mod_flags));"
-        n = t.count(old)
-        if n != 1:
-            sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
-        expr = " | ".join(f"static_cast<uint32_t>(mod_flag::{f})" for f in flags)
-        # Flag yang tidak didukung perangkat tetap disaring lewat supported_mod_flags.
-        new = f"at_config = config_t(algo, static_cast<uint8_t>((mod_flags | {expr}) & supported_mod_flags));"
-        p.write_text(t.replace(old, new))
-        print("OK: flag autotune default ->", ", ".join(flags))
-        PY
-        grep -n -B2 -A2 "supported_mod_flags));" src/freedreno/vulkan/tu_autotune.cc
 
     - name: build
       if: ${{ !inputs.inspect_only }}
@@ -228,5 +199,4 @@ jobs:
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
           - autotune_algo: ${{ inputs.autotune_algo }}
-          - bake_autotune_flags: ${{ inputs.bake_autotune_flags }}
         files: out/*.zip
