@@ -11,9 +11,13 @@ on:
       all_extensions:
         description: "Patch: aktifkan semua ekstensi Vulkan"
         type: boolean
-        default: true
+        default: false
       cpu_flags:
         description: "Flag CPU aman (armv8.2-a+dotprod+fp16)"
+        type: boolean
+        default: false
+      bake_autotune_flags:
+        description: "Tanam flag autotune big_gmem, tune_small, preempt_optimize (mati = polos)"
         type: boolean
         default: false
       autotune_algo:
@@ -36,6 +40,7 @@ env:
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   AUTOTUNE_ALGO: ${{ inputs.autotune_algo }}
+  BAKE_FLAGS: ${{ inputs.bake_autotune_flags }}
   # Flag autotune yang selalu ditanam sebagai default driver.
   # Flag yang tidak didukung perangkat dibuang otomatis (lihat langkah "autotune flags").
   AUTOTUNE_FLAGS: big_gmem,tune_small,preempt_optimize
@@ -71,8 +76,9 @@ jobs:
         TAGS=""
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
-        TAGS="$TAGS-atall"
+        if [ "$BAKE_FLAGS" = "true" ]; then TAGS="$TAGS-atall"; fi
         if [ "$AUTOTUNE_ALGO" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_ALGO//_/-}"; fi
+        if [ -z "$TAGS" ]; then TAGS="-plain"; fi
 
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
         echo "MESA_VERSION=${BASEVER}-${DATE}-${SHA}" >> "$GITHUB_ENV"
@@ -134,7 +140,7 @@ jobs:
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
 
     - name: autotune flags
-      if: ${{ !inputs.inspect_only }}
+      if: ${{ !inputs.inspect_only && inputs.bake_autotune_flags }}
       working-directory: mesa
       run: |
         python3 - <<'PY'
@@ -222,5 +228,5 @@ jobs:
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
           - autotune_algo: ${{ inputs.autotune_algo }}
-          - autotune flags: big_gmem, tune_small, preempt_optimize (yang didukung perangkat)
+          - bake_autotune_flags: ${{ inputs.bake_autotune_flags }}
         files: out/*.zip
