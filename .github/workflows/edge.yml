@@ -112,8 +112,15 @@ jobs:
         sed -n '336,350p' src/freedreno/vulkan/tu_autotune.cc || true
         echo "--- opsi TU_DEBUG (tabel lengkap) ---"
         sed -n '15,75p' src/freedreno/vulkan/tu_util.cc || true
-        echo "--- opsi drirc Turnip ---"
-        grep -rn -i -E "tu_[a-z_]+" src/util/driconf.h | grep -i -E "DRI_CONF_TU" | head -30 || true
+        echo "--- TU_DEBUG: sisa tabel runtime flags ---"
+        sed -n '75,100p' src/freedreno/vulkan/tu_util.cc || true
+        echo "--- TU_DEBUG: tempat nilai bawaan diinisialisasi ---"
+        grep -rn -E "tu_env|\"TU_DEBUG\"|tu_debug_options|parse_debug_string|debug_get_flags_option" src/freedreno/vulkan/tu_util.cc | head -30 || true
+        grep -rn -B3 -A12 "tu_env.debug = " src/freedreno/vulkan | head -60 || true
+        echo "--- TU_DEBUG_HIPRIO: pemakaian ---"
+        grep -rn "TU_DEBUG_HIPRIO" src/freedreno | head -20 || true
+        echo "--- concurrent binning / gmem warmup: pemakaian ---"
+        grep -rn -E "TU_DEBUG_(NO_CONCURRENT_BINNING|FORCE_CONCURRENT_BINNING|GMEM_WARMUP)" src/freedreno | head -30 || true
 
     - name: autotune algo
       if: ${{ !inputs.inspect_only && inputs.autotune_algo != 'bandwidth' }}
