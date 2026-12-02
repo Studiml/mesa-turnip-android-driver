@@ -25,6 +25,10 @@ on:
           - profiled
           - profiled_imm
           - prefer_sysmem
+      debug_hiprio:
+        description: "Tanam TU_DEBUG=hiprio sebagai default (eksperimen, efeknya belum terbukti)"
+        type: boolean
+        default: false
       inspect_only:
         description: "Hanya tampilkan kode sumber di log (tanpa build/rilis)"
         type: boolean
@@ -38,6 +42,7 @@ env:
   ALL_EXTENSIONS: ${{ inputs.all_extensions }}
   CPU_FLAGS: ${{ inputs.cpu_flags }}
   AUTOTUNE_ALGO: ${{ inputs.autotune_algo }}
+  DEBUG_HIPRIO: ${{ inputs.debug_hiprio }}
 
 jobs:
   edge:
@@ -71,6 +76,7 @@ jobs:
         if [ "$ALL_EXTENSIONS" = "true" ]; then TAGS="$TAGS-allext"; fi
         if [ "$CPU_FLAGS" = "true" ]; then TAGS="$TAGS-cpu"; fi
         if [ "$AUTOTUNE_ALGO" != "bandwidth" ]; then TAGS="$TAGS-${AUTOTUNE_ALGO//_/-}"; fi
+        if [ "$DEBUG_HIPRIO" = "true" ]; then TAGS="$TAGS-hiprio"; fi
         if [ -z "$TAGS" ]; then TAGS="-plain"; fi
 
         echo "SUFFIX=a660$TAGS" >> "$GITHUB_ENV"
@@ -117,10 +123,12 @@ jobs:
         echo "--- TU_DEBUG: tempat nilai bawaan diinisialisasi ---"
         grep -rn -E "tu_env|\"TU_DEBUG\"|tu_debug_options|parse_debug_string|debug_get_flags_option" src/freedreno/vulkan/tu_util.cc | head -30 || true
         grep -rn -B3 -A12 "tu_env.debug = " src/freedreno/vulkan | head -60 || true
-        echo "--- TU_DEBUG_HIPRIO: pemakaian ---"
-        grep -rn "TU_DEBUG_HIPRIO" src/freedreno | head -20 || true
-        echo "--- concurrent binning / gmem warmup: pemakaian ---"
-        grep -rn -E "TU_DEBUG_(NO_CONCURRENT_BINNING|FORCE_CONCURRENT_BINNING|GMEM_WARMUP)" src/freedreno | head -30 || true
+        echo "--- hiprio: semua pemakaian (bentuk TU_DEBUG(HIPRIO) ikut tercakup) ---"
+        grep -rn -B2 -A8 -E "HIPRIO" src/freedreno --include=*.cc --include=*.c --include=*.h | grep -v "^src/freedreno/vulkan/tu_util\.\(cc\|h\)" | head -80 || true
+        echo "--- prioritas konteks di jalur KGSL/DRM ---"
+        grep -rn -i -E "prio" src/freedreno/vulkan/tu_knl*.cc | head -40 || true
+        echo "--- concurrent binning / gmem warmup: semua pemakaian ---"
+        grep -rn -E "CONCURRENT_BINNING|GMEM_WARMUP" src/freedreno --include=*.cc --include=*.c --include=*.h | grep -v "^src/freedreno/vulkan/tu_util\.\(cc\|h\)" | head -60 || true
 
     - name: autotune algo
       if: ${{ !inputs.inspect_only && inputs.autotune_algo != 'bandwidth' }}
@@ -140,6 +148,26 @@ jobs:
         print(f"OK: autotune default -> {name}")
         PY
         grep -n "DEFAULT = " src/freedreno/vulkan/tu_autotune.cc
+
+    - name: tu_debug default
+      if: ${{ !inputs.inspect_only && inputs.debug_hiprio }}
+      working-directory: mesa
+      run: |
+        python3 - <<'PY'
+        import pathlib, sys
+        p = pathlib.Path("src/freedreno/vulkan/tu_util.cc")
+        t = p.read_text()
+        old = 'tu_env.start_debug = tu_env.debug = parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options);'
+        n = t.count(old)
+        if n != 1:
+            sys.exit(f"Diharapkan 1 kecocokan untuk {old!r}, ditemukan {n}")
+        new = ('tu_env.start_debug = tu_env.debug = '
+               '(parse_debug_string(os_get_option("TU_DEBUG"), tu_debug_options) | '
+               'static_cast<uint64_t>(TU_DEBUG_HIPRIO));')
+        p.write_text(t.replace(old, new))
+        print("OK: TU_DEBUG default += hiprio")
+        PY
+        grep -n -B1 -A2 "TU_DEBUG_HIPRIO));" src/freedreno/vulkan/tu_util.cc
 
     - name: build
       if: ${{ !inputs.inspect_only }}
@@ -206,4 +234,5 @@ jobs:
           - all_extensions: ${{ inputs.all_extensions }}
           - cpu_flags: ${{ inputs.cpu_flags }}
           - autotune_algo: ${{ inputs.autotune_algo }}
+          - debug_hiprio: ${{ inputs.debug_hiprio }}
         files: out/*.zip
